@@ -1,5 +1,7 @@
 # C2C + HighFold 合并方案（HighFold_C2C）
 
+> 历史归档。文中的状态和步骤对应当时的版本。[现行说明与验收](../../README_CN.md)
+
 > **最终决策**：保持 overlay 安装模式（先装 LocalColabFold，再覆盖 HighFold 源码）；  
 > Pipeline 通过 `subprocess` 调用 `colabfold_batch` CLI 完成结构预测阶段；  
 > 单一 conda 环境同时包含 PyTorch（C2C）和 JAX（HighFold）依赖。

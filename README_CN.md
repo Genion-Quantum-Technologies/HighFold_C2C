@@ -4,16 +4,14 @@ HighFold-C2C 是一个统一的流水线工具，结合了 **C2C**（基于 T5 �
 
 它既可以作为 **独立 CLI 工具** 运行，也可以作为 **无状态 Argo step 镜像** 集成进 AstraMolecula 平台（`python -m highfold_c2c.steps {generate|predict|evaluate}`，每阶段一个 ephemeral pod）。旧的"轮询 PostgreSQL 任务队列的 FastAPI 微服务"模式自 2026-07-14 起被 Argo Workflows + `compute-foundry` operator 取代（[ADR 0012](../../../docs/adr/0012-compute-scheduling-plane-argo.md)），其长驻 Deployment 已 `replicas: 0`。
 
+[English guide](README.md) · [平台运行方式](docs/argo-runtime.md)
+
 ## 功能特性
 
 - **C2C 序列生成**：给定核心肽段序列，使用预训练 T5 模型生成多样化的环肽候选序列
 - **HighFold 结构预测**：通过 CycPOEM（环状位置偏移编码矩阵）预测环肽的 3D 结构，支持头尾相连和二硫键约束
 - **ColabFold v1.5.5 支持**：适配最新 ColabFold 模块化架构（`input.py`、`relax.py`、`extra_ptm.py`），支持 `deepfold_v1` 模型。详见 [docs/colabfold-migration.md](docs/colabfold-migration.md)
 - **统一流水线**：一条命令完成完整工作流——从序列设计到结构预测再到理化评估
-- **微服务模式**：FastAPI 服务器（端口 8003），支持后台任务轮询、多 Worker 并发、RESTful 结果查询
-- **对象存储**：SeaweedFS 集成，统一管理输入/输出文件
-- **任务追踪**：基于 PostgreSQL 的任务队列（共享 AstraMolecula `tasks` 表，`task_type='highfold_c2c'`）
-- **Docker 部署**：支持 GPU 的容器化部署，使用 Docker Compose 编排；连接宿主机上已有的 PostgreSQL 和 SeaweedFS 服务
 - **向后兼容**：原有 `colabfold_batch` CLI 工作流完整保留；CycPOEM 仅在提供 `--disulfide-bond-pairs` 参数时激活
 
 ## 项目结构
@@ -35,13 +33,10 @@ HighFold_C2C/
 ├── scripts/                # CLI 入口（原始用法）
 │   ├── run_pipeline.py     # 完整 3 阶段流水线
 │   └── run_predict_only.py # 仅结构预测
-├── src/highfold_c2c/       # ★ 微服务层（新增）
-│   ├── app.py              # FastAPI 应用（端口 8003）
-│   ├── __main__.py         # CLI：python -m highfold_c2c
-│   ├── config/             # 配置、存储配置、日志
-│   ├── database/           # PostgreSQL 连接池与任务查询
-│   ├── core/               # 流水线封装、任务处理器、异步处理器
-│   └── services/storage/   # SeaweedFS 异步客户端
+├── src/highfold_c2c/
+│   ├── __main__.py         # 包入口
+│   ├── steps.py            # Argo 阶段入口
+│   └── core/pipeline.py    # 流程实现
 ├── database/               # SQL 迁移脚本
 │   └── init_highfold_tables.sql
 ├── docker/                 # Docker 部署文件
@@ -88,7 +83,7 @@ conda env create -f environment.yml
 conda activate highfold_c2c
 ```
 
-### 步骤 4：安装 Python 包（微服务模式需要）
+### 步骤 4：安装 Python 包
 
 ```bash
 # 以开发模式安装
@@ -205,147 +200,7 @@ colabfold_batch --model-type alphafold2 --msa-mode single_sequence \
 
 ## 微服务模式
 
-> ⚠️ **自 2026-07-14 起已弃用（[ADR 0012](../../../docs/adr/0012-compute-scheduling-plane-argo.md)）。** 在 AstraMolecula 集群里，这个"后台轮询微服务"**已不再运行**——其 Deployment `replicas: 0`，轮询/领活代码为死代码。调度改由 **Argo Workflows + `compute-foundry` operator** 负责，各阶段作为 ephemeral pod 执行。以下为遗留路径，保留供本地/独立运行与回滚参考。
-
-### 概述（遗留）
-
-HighFold-C2C 曾作为后台微服务运行，自动轮询 PostgreSQL 任务队列并处理任务。这是 ADR 0012 之前与 **AstraMolecula** 平台的集成方式。
-
-**架构：**
-- **FastAPI** 服务器（端口 8003）—— 健康检查、任务状态查询、结果下载
-- **后台轮询** —— 每 180 秒检查数据库中的 `pending` 状态任务 *(现默认关闭：需 `LEGACY_POLLER=1` 才启动；集群改用 Argo)*
-- **SeaweedFS** 对象存储 —— 统一管理输入/输出文件
-- **多 Worker** —— `ThreadPoolExecutor` 支持并发任务处理
-
-### 快速启动（服务模式）
-
-```bash
-# 1. 复制并配置环境变量
-cp .env.example .env
-# 编辑 .env，填入数据库和 SeaweedFS 配置
-
-# 2. 启动服务
-python -m highfold_c2c --host 0.0.0.0 --port 8003
-
-# 或使用入口点命令
-highfold-c2c-server --host 0.0.0.0 --port 8003
-```
-
-### API 接口
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/` | 服务信息 |
-| GET | `/health` | 健康检查 |
-| GET | `/status` | 服务状态（活跃任务数、运行时间） |
-| GET | `/results/{task_id}` | 获取任务结果（JSON） |
-| GET | `/results/{task_id}/csv` | 下载 output.csv |
-| GET | `/structures/{task_id}/{filename}` | 下载 PDB 结构文件 |
-| GET | `/sequences/{task_id}` | 获取生成的序列 |
-
-### 任务工作流
-
-1. 外部系统（如 AstraMolecula）在 `tasks` 表中插入一行记录，`task_type='highfold_c2c'`、`status='pending'`，并在 `highfold_task_params` 表中写入参数
-2. **自 ADR 0012 起**：`compute-foundry` operator 将该行 reconcile 成 Argo Workflow `t-{task_id}`；通用 `fetch` 步骤从 SeaweedFS 把输入下载到 `/work`。*（遗留路径：后台 Worker 轮询领取——现已是 `replicas: 0` 后的死代码。）*
-3. 以独立 pod 运行 3 阶段流水线（`generate` CPU → `predict` GPU → `evaluate` CPU）
-4. 通用 `publish` 步骤把结果上传至 SeaweedFS；`finalize` onExit 钩子把终态（`finished`/`failed`）+ 可读原因写回 `tasks`
-
-### 数据库表
-
-服务使用 AstraMolecula 共享的 `tasks` 表，加上专用的参数表：
-
-```sql
--- 参数表（详见 database/init_highfold_tables.sql）
-CREATE TABLE highfold_task_params (
-    task_id       CHAR(36) PRIMARY KEY REFERENCES tasks(id),  -- tasks.id 是 CHAR(36)，非 INTEGER
-    core_sequence VARCHAR(100) NOT NULL,   -- 核心肽段序列
-    span_len      INTEGER DEFAULT 5,       -- 延伸长度
-    num_sample    INTEGER DEFAULT 20,      -- 采样数量
-    temperature   FLOAT DEFAULT 1.0,       -- 采样温度
-    top_p         FLOAT DEFAULT 0.9,       -- Nucleus 采样阈值
-    model_type    VARCHAR(50) DEFAULT 'alphafold2',
-    disulfide_bond_pairs TEXT,             -- 二硫键对
-    ...
-);
-```
-
-### Docker 部署
-
-> **说明：** Docker 部署仅包含 **HighFold-C2C 应用容器**。
-> 它连接到 **宿主机上已运行的外部服务**：
-> - **PostgreSQL**（默认：宿主机端口 5432）
-> - **SeaweedFS**（默认：宿主机端口 8888）
->
-> 启动容器前请确保这些服务已在运行。
-
-#### 前置条件
-
-1. Docker 并安装 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) 以支持 GPU
-2. 宿主机上运行 PostgreSQL（与 AstraMolecula 平台共享）
-3. 宿主机上运行 SeaweedFS（与 AstraMolecula 平台共享）
-4. 将 `c2c_model.pt` 放入 `checkpoints/` 目录
-
-#### 快速启动
-
-```bash
-cd docker
-
-# 1. 配置环境变量（Docker 模式下使用 host.docker.internal）
-cp ../.env.example ../.env
-# 按需编辑 ../.env（默认已配置连接宿主机服务）
-
-# 2. 初始化数据库表（仅首次需要）
-./docker-manage.sh init-db
-
-# 3. 构建镜像
-./docker-manage.sh build
-
-# 4. 启动应用
-./docker-manage.sh up
-
-# 查看日志
-./docker-manage.sh logs --follow
-
-# 开发模式（热重载 + 源码挂载）
-./docker-manage.sh up --dev
-
-# 停止服务
-./docker-manage.sh down
-```
-
-#### 手动 Docker Compose 命令
-
-```bash
-cd docker
-
-# 构建
-docker compose --env-file ../.env build app
-
-# 启动
-docker compose --env-file ../.env up -d app
-
-# 日志
-docker compose --env-file ../.env logs -f
-
-# 停止
-docker compose --env-file ../.env down
-```
-
-### 环境变量
-
-详见 [.env.example](.env.example)。主要配置项：
-
-| 变量 | 默认值（Docker） | 说明 |
-|------|------------------|------|
-| `DB_HOST` | `host.docker.internal` | PostgreSQL 主机地址（非 Docker 模式使用 `127.0.0.1`） |
-| `DB_PORT` | `5432` | PostgreSQL 端口 |
-| `DB_NAME` | `mydatabase` | 数据库名称 |
-| `SEAWEED_FILER_ENDPOINT` | `http://host.docker.internal:8888` | SeaweedFS Filer 地址（非 Docker 模式使用 `http://localhost:8888`） |
-| `SEAWEED_BUCKET` | `astramolecula` | 存储桶名称 |
-| `TASK_QUERY_INTERVAL` | `180` | 轮询间隔（秒） |
-| `MAX_CONCURRENT_TASKS` | `2` | 最大并发任务数 |
-| `C2C_CHECKPOINT_PATH` | `checkpoints/c2c_model.pt` | 模型权重路径 |
-| `COLABFOLD_BIN` | `colabfold_batch` | colabfold_batch 可执行文件路径 |
+旧 HTTP 服务与数据库轮询器于 2026-11-17 移除。平台执行见 [Argo 运行时](docs/argo-runtime.md)，旧接口、数据表及 Compose 配置可查[历史微服务文档](https://github.com/Genion-Quantum-Technologies/HighFold_C2C/blob/360b28b9c0de77b9bf16a786b77011416e4f44cd/README_CN.md#微服务模式)。
 
 ## 序列约束
 
@@ -371,15 +226,14 @@ python -m pytest tests/ -v
 
 # 运行指定测试模块
 python -m pytest tests/test_pipeline.py -v
-python -m pytest tests/test_storage.py -v
-python -m pytest tests/test_task_processor.py -v
 ```
 
 ## 文档
 
+[前端参数](docs/FRONTEND_PARAMETERS.md) · [任务故障分析](docs/HIGHFOLD_TASK_FAILURE_ANALYSIS.md) · [环肽修复记录](CYCLIC_PEPTIDE_FIX.md)
+
 - [ColabFold v1.5.5 迁移详情](docs/colabfold-migration.md) — CycPOEM 适配新版 ColabFold 的详细说明
-- [合并计划](merge-plan.md) — 原始 C2C + HighFold 合并设计文档
-- [.env.example](.env.example) — 微服务配置所有环境变量
+- [合并计划](docs/archive/merge-plan.md) — 原始 C2C + HighFold 合并设计文档
 - [数据库迁移脚本](database/init_highfold_tables.sql) — 建表 SQL
 - [English Documentation](README.md) — 英文文档
 

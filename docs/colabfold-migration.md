@@ -345,18 +345,9 @@ colabfold_batch --help | grep disulfide
 
 ---
 
-## 7. 验证清单
+## 7. 适配验收记录
 
-- [x] 所有修改文件通过 `python -c "import ast; ast.parse(...)"` 语法检查
-- [x] `disulfide_bond_pairs` 参数在完整调用链中正确传递（6 个函数 + CLI）
-- [x] `alphafold/model/modules.py` 中调试 `print` 已移除
-- [x] `colabfold/cycpoem.py` 模块可独立 import
-- [x] 不传 `--disulfide-bond-pairs` 时与原版 ColabFold 行为一致
-- [x] 端到端功能测试：基线预测（无 CycPOEM）pLDDT=77.9 ✓
-- [x] 端到端功能测试：CycPOEM 预测（`--disulfide-bond-pairs "0,7"`）pLDDT=77.8 ✓
-- [x] C2C T5 模型推理：greedy + sampling 输出与原版 C2C_release 一致 ✓
-
----
+适配当时已验证语法、参数传递、默认行为和端到端回归。基线与 CycPOEM 两次运行的 pLDDT 分别为 77.9 和 77.8，C2C 输出也与当时的参照版本比对。逐项记录见[原验收清单](https://github.com/Genion-Quantum-Technologies/HighFold_C2C/blob/360b28b9c0de77b9bf16a786b77011416e4f44cd/docs/colabfold-migration.md)。
 
 ## 8. 修改文件清单
 

@@ -27,5 +27,12 @@ docs/
 tests/
 docker/
 *.md
-LICENSE
 merge-plan.md
+
+!README.md
+checkpoints/
+colabfold_cache/
+**/*.pt
+**/*.pth
+**/*.npz
+**/*.ckpt
